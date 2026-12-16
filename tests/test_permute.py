@@ -840,6 +840,12 @@ CASES = [
       '\n\tif (thing->ready && !TEST_FIELD_BIT(g_thing->ready))\n\t\treturn 1;\n\treturn 0;\n'}),
     (permute.mut_test_field_bit, '\n\twhile (TEST_FIELD_BIT(thing->ready))\n\t\tindex++;\n\treturn index;\n',
      {'\n\twhile (thing->ready)\n\t\tindex++;\n\treturn index;\n'}),
+    (permute.mut_store_pointer, '\n\tthing->value = 0;\n\treturn 0;\n',
+     {'\n\tlong *tmp0 = &thing->value;\n\t*tmp0 = 0;\n\treturn 0;\n'}),
+    (permute.mut_store_pointer, '\n\tthing->point->x = index + 1;\n\treturn thing->point->x;\n',
+     {'\n\tlong *tmp0 = &thing->point->x;\n\t*tmp0 = index + 1;\n\treturn thing->point->x;\n'}),
+    (permute.mut_store_pointer, '\n\tswitch (index)\n\t{\n\tcase 1:\n\t\tthing->value = 0;\n\t\tbreak;\n\t}\n\treturn 0;\n',
+     {'\n\tswitch (index)\n\t{\n\tcase 1:\n\t\t{\n\t\t\tlong *tmp0 = &thing->value;\n\t\t\t*tmp0 = 0;\n\t\t}\n\t\tbreak;\n\t}\n\treturn 0;\n'}),
 ]
 
 
@@ -940,6 +946,11 @@ def test_typed_mutations_leave_alone_what_they_must():
     assert permute.mut_remove_alias('\n\tlong const &value = thing->count;\n\treturn value;\n', rng(), ctx) is None
     assert permute.mut_remove_alias('\n\t{\n\t\tlong *v = &index;\n\t\tstore(*v, 1);\n\t}\n\tlong *v = &thing->value;\n'
                                     '\treturn *v;\n', rng(), ctx) is None
+    # a store through a pointer needs a known type and an lvalue without a side effect or a volatile
+    assert permute.mut_store_pointer('\n\tunknown->value = 0;\n', rng(), ctx) is None
+    assert permute.mut_store_pointer('\n\tthing->value == 0;\n', rng(), ctx) is None
+    assert permute.mut_store_pointer('\n\tvolatile long v = 0;\n\tv = 1;\n', rng(), ctx) is None
+    assert permute.mut_store_pointer('\n\tthing->point[index++].x = 0;\n', rng(), ctx) is None
     # a helper stays out when the code is not its exact expression (operand order, precedence), or an
     # argument has a side effect or another type; for stores, when an argument is a field the stores could
     # change; expanding, when an argument read more than once is not a name, a literal or an address

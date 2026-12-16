@@ -2983,6 +2983,71 @@ TESTED_FIELD = re.compile(r'(?:(?<=if \()|(?<=while \()|(?<=!)|(?<=&& )|(?<=\|\|
                           + r')(?=\s*(?:\)|&&|\|\|))')
 
 
+STORE_LINE = re.compile(
+    r'^(?P<indent>[ \t]*)(?P<lv>[A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*|\s*\[[^\[\]\n]*\])*)'
+    r'[ \t]*=(?!=)[ \t]*(?P<expr>[^;\n]+);[ \t]*$', re.M)
+
+
+def _in_switch(lines, index):
+    """Whether the line at index is inside a switch compound statement (so a
+    declaration here needs its own block to avoid crossing a case label)."""
+    stack, pending = [], None
+    for line in lines[:index]:
+        if re.search(r'\bswitch\s*\(', line):
+            pending = 'switch'
+        for ch in line:
+            if ch == '{':
+                stack.append(pending or 'block')
+                pending = None
+            elif ch == '}' and stack:
+                stack.pop()
+    return 'switch' in stack
+
+
+def _volatile_any(body, context, names):
+    text = body + '\n' + (context.text if context is not None else '')
+    return any(re.search(r'\bvolatile\b[^;{}\n]*\b' + re.escape(n) + r'\b', text) for n in names)
+
+
+def mut_store_pointer(body, rng, context=None):
+    """A plain store to a typed lvalue -> a local pointer to it and a store
+    through the pointer. This is the form that moved the inlined zero store's
+    xmm scheduling in 0x207ab0; the pointer local changes the store's place
+    in the instruction schedule without changing what it writes."""
+    if context is None:
+        return None
+    lines = body.split('\n')
+    types = declared_types(body, context)
+    cands = []
+    for i, line in enumerate(lines):
+        m = STORE_LINE.match(line)
+        if not m:
+            continue
+        lv, expr = m.group('lv'), m.group('expr').strip()
+        if re.search(r'[()]|\+\+|--|,', lv):
+            continue
+        t = expr_type(lv, types, context)
+        if t is None or t == 'void' or 'const' in t:
+            continue
+        root = re.match(r'[A-Za-z_]\w*', lv).group(0)
+        names = [root] + re.findall(r'(?:->|\.)\s*([A-Za-z_]\w*)', lv)
+        if _volatile_any(body, context, names):
+            continue
+        cands.append((i, m, t))
+    if not cands:
+        return None
+    i, m, t = rng.choice(cands)
+    name = _fresh_temp(body)
+    indent = m.group('indent')
+    decl = f'{indent}{_pointer(t)}{name} = &{m.group("lv").strip()};'
+    store = f'{indent}*{name} = {m.group("expr").strip()};'
+    if _in_switch(lines, i):
+        lines[i:i + 1] = [f'{indent}{{', f'{indent}\t{decl.strip()}', f'{indent}\t{store.strip()}', f'{indent}}}']
+    else:
+        lines[i:i + 1] = [decl, store]
+    return '\n'.join(lines)
+
+
 def mut_test_field_bit(body, rng, context=None):
     """A field or global read as a condition (in an if or while, after '!',
     '&&' or '||') <-> TEST_FIELD_BIT(field), the repository's (bool) cast of
@@ -3007,7 +3072,7 @@ def mut_test_field_bit(body, rng, context=None):
 TYPED_MUTATIONS = [mut_reorder_fields, mut_move_statement, mut_hoist_argument, mut_inline_local, mut_cache_field, mut_uncache_field,
                    mut_zero_compare, mut_early_return, mut_volatile_local, mut_retype_wide, mut_recast,
                    mut_redundant_cast, mut_do_while, mut_single_exit, mut_inline_helper, mut_test_field_bit,
-                   mut_remove_alias, mut_existing_helper]
+                   mut_store_pointer, mut_remove_alias, mut_existing_helper]
 WEIGHTS.update(dict.fromkeys(TYPED_MUTATIONS, 1))  # drawn only with --anneal (run_fast's anneal)
 PARSE_ERRORS = (ValueError, IndexError)  # unbalanced text (match_brace), a declaration with nowhere to go
 
